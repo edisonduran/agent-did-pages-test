@@ -1,0 +1,37 @@
+name: Resolve with a third-party resolver
+
+# Resolves the published DIDs with the DIF Universal Resolver did:webvh driver, which is not Agent-DID code.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the driver
+        run: docker run -d --name driver -p 8080:8080 ghcr.io/decentralized-identity/uni-resolver-driver-did-webvh:v2.8.0-fe75eab
+      - name: Resolve the owner and the agent
+        env:
+          OWNER: did:webvh:QmbLtsJkkEhH6bVAoX1a85TEH1mToPbJ1uQxzFZuTvAjra:edisonduran.github.io:agent-did-pages-test:owner
+          AGENT: did:webvh:QmWKSJPjniLDbg9RYpNMC9jsPBscZ4HGrCWTzmXqRvkBms:edisonduran.github.io:agent-did-pages-test:agents:example
+        run: |
+          for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:8080/ && break; sleep 1; done
+          resolve() { curl -sS -m 20 -H 'Accept: application/did-resolution' -o "$1" -w '%{http_code}\n' "http://localhost:8080/1.0/identifiers/$2"; }
+          echo "owner HTTP $(resolve owner.json "$OWNER")"
+          echo "agent HTTP $(resolve agent.json "$AGENT")"
+          echo "missing HTTP $(resolve missing.json "${AGENT%:example}:nope")"
+          jq -c '{id: (.didDocument.id // .id), controller: (.didDocument.controller // .controller), assertionMethod: (.didDocument.assertionMethod // .assertionMethod), keys: [(.didDocument.verificationMethod // .verificationMethod)[]? | {id, revoked}], meta: .didDocumentMetadata.versionId}' owner.json agent.json
+          jq -e --arg d "$OWNER" '(.didDocument // .).id == $d' owner.json
+          jq -e --arg d "$AGENT" '(.didDocument // .).id == $d' agent.json
+          jq -e --arg o "$OWNER" '(.didDocument // .).controller | if type == "array" then index($o) != null else . == $o end' agent.json
+          jq -e --arg k "$AGENT#key-2" '(.didDocument // .).assertionMethod == [$k]' agent.json
+          echo "missing DID answer:"; head -c 400 missing.json; echo
+          jq -e '(.didDocument // null) == null' missing.json
+      - name: Driver log
+        if: failure()
+        run: docker logs driver | tail -40
